@@ -169,20 +169,31 @@
   .domain-head{
     display:flex; align-items:center; gap:12px; padding:12px 18px;
     border-bottom:1px solid var(--line-soft);
+    cursor:pointer; list-style:none; user-select:none;
   }
+  .domain-head::-webkit-details-marker{display:none;}
+  .domain-band:not([open]) > .domain-head{border-bottom:none;}
   .domain-dot{width:10px; height:10px; border-radius:50%; flex:0 0 auto;}
   .domain-head h2{font-size:15px;}
   .domain-head .domain-def{font-size:12px; color:var(--slate); font-weight:400;}
   .domain-head .domain-count{margin-left:auto; font-size:11px; color:var(--slate-2); font-family:'IBM Plex Mono';}
   .domain-body{padding:14px 18px 18px;}
 
-  .l1-group{margin-bottom:16px;}
+  .l1-group{margin-bottom:16px; border:1px solid var(--line-soft); border-radius:10px; overflow:hidden;}
   .l1-group:last-child{margin-bottom:0;}
-  .l1-head{display:flex; align-items:baseline; gap:8px; margin-bottom:8px; flex-wrap:wrap;}
+  .l1-head{
+    display:flex; align-items:baseline; gap:8px; flex-wrap:wrap; padding:9px 12px;
+    cursor:pointer; list-style:none; user-select:none; background:var(--surface-2);
+  }
+  .l1-head::-webkit-details-marker{display:none;}
+  .l1-group:not([open]) > .l1-head{border-bottom:none;}
   .l1-head h3{font-size:13px; font-weight:600;}
   .l1-head .l1-id{font-size:10.5px; color:var(--slate-2); font-family:'IBM Plex Mono';}
   .l1-head .l1-owner{font-size:11px; color:var(--slate-2); margin-left:auto;}
-  .l2-grid{display:flex; flex-wrap:wrap; gap:8px;}
+  .l2-grid{display:flex; flex-wrap:wrap; gap:8px; padding:12px;}
+
+  .disclosure-caret{display:inline-block; width:13px; height:13px; flex:0 0 auto; color:var(--slate-2); transition:transform .15s;}
+  details[open] > summary .disclosure-caret{transform:rotate(90deg);}
 
   .l2-card{
     border:1px solid var(--line); border-radius:10px; padding:8px 10px; min-width:168px; max-width:230px;
@@ -192,8 +203,9 @@
   .l2-card:hover{border-color:var(--accent); transform:translateY(-1px);}
   .l2-card .l2-id{font-size:9.5px; color:var(--slate-2); font-family:'IBM Plex Mono'; letter-spacing:.02em;}
   .l2-card .l2-name{font-size:12.5px; font-weight:500; margin-top:2px; text-wrap:balance;}
-  .l2-card .l2-meta{display:flex; align-items:center; gap:6px; margin-top:7px;}
+  .l2-card .l2-meta{display:flex; align-items:center; gap:6px; margin-top:7px; flex-wrap:wrap;}
   .heat{font-size:10px; font-family:'IBM Plex Mono'; font-weight:600; padding:1px 6px; border-radius:6px;}
+  .demand-pill{font-size:10px; font-family:'IBM Plex Mono'; font-weight:600; padding:1px 6px; border-radius:6px; color:var(--accent); background:var(--accent-soft);}
   .l2-card.dim{opacity:.28; filter:grayscale(.4);}
 
   /* ---------- Layered view ---------- */
@@ -443,6 +455,13 @@
   function byId(arr, key){ var m = {}; arr.forEach(function(x){ m[x[key]] = x; }); return m; }
   function esc(s){ if(s===null||s===undefined) return ""; return String(s).replace(/[&<>"']/g, function(c){return {"&":"&amp;","<":"&lt;",">":"&gt;","\"":"&quot;","'":"&#39;"}[c];}); }
 
+  // Display-only level prefixes (e.g. "Care Delivery" -> "L0 Care Delivery").
+  // These wrap names ONLY at render time — the underlying l0Domain/l1Name/l2Name
+  // data fields are left untouched so lookups, color maps, and search keep working.
+  function withL0(name){ return name ? "L0 " + name : name; }
+  function withL1(name){ return name ? "L1 " + name : name; }
+  function withL2(name){ return name ? "L2 " + name : name; }
+
   // ---------------- data loading ----------------
   function loadData(){
     return fetch("/api/data").then(function(r){
@@ -504,6 +523,9 @@
     var l2ids = state.capabilities.filter(function(c){ return c.l1Id === l1Id; }).map(function(c){ return c.l2Id; });
     return state.applications.filter(function(a){ return l2ids.indexOf(a.primaryCapabilityId) !== -1; });
   }
+  function demandsForCapability(l2Id){
+    return (state.demand||[]).filter(function(d){ return d.primaryCapabilityId === l2Id; });
+  }
   function heatColor(n){
     if (n === 0) return {fg:"var(--slate-2)", bg:"var(--neutral-soft)"};
     if (n <= 2) return {fg:"var(--accent)", bg:"var(--accent-soft)"};
@@ -550,36 +572,51 @@
   }
 
   // ---------------- rendering: capability map ----------------
+  var CARET_SVG = '<svg class="disclosure-caret" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M6 4l4 4-4 4" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+
+  // Nested disclosure: L0 domains start collapsed (only the 3 domain headers
+  // are visible); opening one reveals its L1 headings; opening an L1 reveals
+  // its L2 cards. While a search is active, branches that contain a match are
+  // auto-expanded so results aren't hidden inside a closed section.
   function renderMapView(){
     var html = "";
+    var searching = !!state.search;
     domainOrder().forEach(function(d){
       var col = DOMAIN_COLOR[d.domain] || {fg:"var(--accent)", bg:"var(--accent-soft)"};
       var groups = l1Groups(d.domain);
       var domainAppCount = 0;
       groups.forEach(function(g){ g.items.forEach(function(c){ domainAppCount += appsForCapability(c.l2Id).length; }); });
-      html += '<section class="domain-band">';
-      html += '<div class="domain-head"><span class="domain-dot" style="background:'+col.fg+'"></span>';
-      html += '<h2>'+esc(d.domain)+'</h2><span class="domain-def">'+esc(d.def)+'</span>';
-      html += '<span class="domain-count">'+groups.length+' L1 &middot; '+domainAppCount+' apps</span></div>';
+      var domainHasMatch = groups.some(function(g){
+        return g.items.some(function(c){ return capMatches(c) || appsForCapability(c.l2Id).some(appMatches); });
+      });
+      if (searching && !domainHasMatch) return;
+      html += '<details class="domain-band"'+(searching && domainHasMatch ? ' open' : '')+'>';
+      html += '<summary class="domain-head">'+CARET_SVG+'<span class="domain-dot" style="background:'+col.fg+'"></span>';
+      html += '<h2>'+esc(withL0(d.domain))+'</h2><span class="domain-def">'+esc(d.def)+'</span>';
+      html += '<span class="domain-count">'+groups.length+' L1 &middot; '+domainAppCount+' apps</span></summary>';
       html += '<div class="domain-body">';
       groups.forEach(function(g){
         var visibleItems = g.items.filter(function(c){ return capMatches(c) || appsForCapability(c.l2Id).some(appMatches); });
-        if (state.search && visibleItems.length === 0) return;
-        html += '<div class="l1-group"><div class="l1-head"><h3>'+esc(g.l1Name)+'</h3><span class="l1-id mono">'+esc(g.l1Id)+'</span><span class="l1-owner">'+esc(g.owner||"")+'</span></div>';
+        if (searching && visibleItems.length === 0) return;
+        html += '<details class="l1-group"'+(searching && visibleItems.length > 0 ? ' open' : '')+'>';
+        html += '<summary class="l1-head">'+CARET_SVG+'<h3>'+esc(withL1(g.l1Name))+'</h3><span class="l1-id mono">'+esc(g.l1Id)+'</span><span class="l1-owner">'+esc(g.owner||"")+'</span></summary>';
         html += '<div class="l2-grid">';
         g.items.forEach(function(c){
           var apps = appsForCapability(c.l2Id);
+          var demands = demandsForCapability(c.l2Id);
           var heat = heatColor(apps.length);
-          var dim = state.search && !(capMatches(c) || apps.some(appMatches));
+          var dim = searching && !(capMatches(c) || apps.some(appMatches));
           html += '<div class="l2-card'+(dim?' dim':'')+'" data-type="capability" data-id="'+esc(c.l2Id)+'" style="border-left-color:'+col.fg+'">';
-          html += '<div class="l2-id">'+esc(c.l2Id)+'</div><div class="l2-name">'+esc(c.l2Name)+'</div>';
-          html += '<div class="l2-meta"><span class="heat" style="color:'+heat.fg+';background:'+heat.bg+'">'+apps.length+' app'+(apps.length===1?"":"s")+'</span></div>';
+          html += '<div class="l2-id">'+esc(c.l2Id)+'</div><div class="l2-name">'+esc(withL2(c.l2Name))+'</div>';
+          html += '<div class="l2-meta"><span class="heat" style="color:'+heat.fg+';background:'+heat.bg+'">'+apps.length+' app'+(apps.length===1?"":"s")+'</span>';
+          html += '<span class="demand-pill">'+demands.length+' demand'+(demands.length===1?"":"s")+'</span></div>';
           html += '</div>';
         });
-        html += '</div></div>';
+        html += '</div></details>';
       });
-      html += '</div></section>';
+      html += '</div></details>';
     });
+    if (!html) html = '<div class="empty-note">No capabilities match your search.</div>';
     return html;
   }
 
@@ -595,7 +632,7 @@
       var col = DOMAIN_COLOR[item.domain] || {fg:"var(--accent)"};
       var sel = item.g.l1Id === state.selectedL1;
       var count = appsForL1(item.g.l1Id).length;
-      html += '<div class="l1-chip'+(sel?" selected":"")+'" data-l1="'+esc(item.g.l1Id)+'" style="border-left-color:'+col.fg+'">'+esc(item.g.l1Name)+' <span class="n">'+count+'</span></div>';
+      html += '<div class="l1-chip'+(sel?" selected":"")+'" data-l1="'+esc(item.g.l1Id)+'" style="border-left-color:'+col.fg+'">'+esc(withL1(item.g.l1Name))+' <span class="n">'+count+'</span></div>';
     });
     html += '</div></div>';
 
@@ -671,12 +708,12 @@
   function reconcileChecklist(){
     var html = '<div class="rc-checklist">';
     domainOrder().forEach(function(d){
-      html += '<div class="rc-domain-head">'+esc(d.domain)+'</div>';
+      html += '<div class="rc-domain-head">'+esc(withL0(d.domain))+'</div>';
       l1Groups(d.domain).forEach(function(g){
-        html += '<div class="rc-l1-head">'+esc(g.l1Name)+' <span class="mono">'+esc(g.l1Id)+'</span></div>';
+        html += '<div class="rc-l1-head">'+esc(withL1(g.l1Name))+' <span class="mono">'+esc(g.l1Id)+'</span></div>';
         g.items.forEach(function(c){
           var cid = 'rccap_' + c.l2Id.replace(/[^a-z0-9]/gi, '_');
-          html += '<label class="rc-cap-row" for="'+cid+'"><input type="checkbox" id="'+cid+'" class="rc-cap-check" value="'+esc(c.l2Id)+'"><span class="mono rc-cap-id">'+esc(c.l2Id)+'</span> '+esc(c.l2Name)+'</label>';
+          html += '<label class="rc-cap-row" for="'+cid+'"><input type="checkbox" id="'+cid+'" class="rc-cap-check" value="'+esc(c.l2Id)+'"><span class="mono rc-cap-id">'+esc(c.l2Id)+'</span> '+esc(withL2(c.l2Name))+'</label>';
         });
       });
     });
@@ -741,7 +778,7 @@
     var html = '<div class="field-row"><label>Capability gaps ('+analysis.gapRows.length+') <span class="hint-inline">&mdash; additive fit</span></label>';
     if (analysis.gapRows.length){
       analysis.gapRows.forEach(function(r){
-        html += '<div class="rc-result-card gap"><span class="pill" style="background:var(--good-soft);color:var(--good)">Gap</span> <span class="mono">'+esc(r.cap ? r.cap.l2Id : "")+'</span> '+esc(r.cap ? r.cap.l2Name : "")+'</div>';
+        html += '<div class="rc-result-card gap"><span class="pill" style="background:var(--good-soft);color:var(--good)">Gap</span> <span class="mono">'+esc(r.cap ? r.cap.l2Id : "")+'</span> '+esc(r.cap ? withL2(r.cap.l2Name) : "")+'</div>';
       });
     } else {
       html += '<div class="empty-note">None &mdash; every selected capability already has at least one supporting app.</div>';
@@ -751,7 +788,7 @@
     html += '<div class="field-row"><label>Potential overlap ('+analysis.overlapRows.length+') <span class="hint-inline">&mdash; existing apps already serving this capability</span></label>';
     if (analysis.overlapRows.length){
       analysis.overlapRows.forEach(function(r){
-        html += '<div class="rc-result-card overlap"><div><span class="pill" style="background:var(--warn-soft);color:var(--warn)">Overlap</span> <span class="mono">'+esc(r.cap ? r.cap.l2Id : "")+'</span> '+esc(r.cap ? r.cap.l2Name : "")+'</div>';
+        html += '<div class="rc-result-card overlap"><div><span class="pill" style="background:var(--warn-soft);color:var(--warn)">Overlap</span> <span class="mono">'+esc(r.cap ? r.cap.l2Id : "")+'</span> '+esc(r.cap ? withL2(r.cap.l2Name) : "")+'</div>';
         html += '<div class="rc-overlap-apps">'+r.apps.map(function(a){ return esc(a.name) + (a.vendor ? " ("+esc(a.vendor)+")" : "") + " — " + esc(a.disposition||a.installStatus||"n/a"); }).join("<br>")+'</div></div>';
       });
     } else {
@@ -776,13 +813,13 @@
     lines.push("");
     lines.push("Capability gaps (" + analysis.gapRows.length + "):");
     if (analysis.gapRows.length){
-      analysis.gapRows.forEach(function(r){ lines.push("  - " + (r.cap?r.cap.l2Id:"") + " " + (r.cap?r.cap.l2Name:"")); });
+      analysis.gapRows.forEach(function(r){ lines.push("  - " + (r.cap?r.cap.l2Id:"") + " " + (r.cap?withL2(r.cap.l2Name):"")); });
     } else { lines.push("  (none)"); }
     lines.push("");
     lines.push("Potential overlap (" + analysis.overlapRows.length + "):");
     if (analysis.overlapRows.length){
       analysis.overlapRows.forEach(function(r){
-        lines.push("  - " + (r.cap?r.cap.l2Id:"") + " " + (r.cap?r.cap.l2Name:""));
+        lines.push("  - " + (r.cap?r.cap.l2Id:"") + " " + (r.cap?withL2(r.cap.l2Name):""));
         r.apps.forEach(function(a){ lines.push("      * " + a.name + (a.vendor?" ("+a.vendor+")":"") + " — " + (a.disposition||a.installStatus||"n/a")); });
       });
     } else { lines.push("  (none)"); }
@@ -952,7 +989,7 @@
         doc.autoTable({
           startY: y, margin:{left:margin, right:margin},
           head: [["Capability gap (additive fit)", "ID"]],
-          body: r.analysis.gapRows.map(function(g){ return [g.cap?g.cap.l2Name:"", g.cap?g.cap.l2Id:""]; }),
+          body: r.analysis.gapRows.map(function(g){ return [g.cap?withL2(g.cap.l2Name):"", g.cap?g.cap.l2Id:""]; }),
           styles:{fontSize:9}, headStyles:{fillColor:[30,125,79]}
         });
         y = doc.lastAutoTable.finalY + 6;
@@ -965,7 +1002,7 @@
           startY: y, margin:{left:margin, right:margin},
           head: [["Potential overlap", "ID", "Existing app(s)"]],
           body: r.analysis.overlapRows.map(function(o){
-            return [o.cap?o.cap.l2Name:"", o.cap?o.cap.l2Id:"", o.apps.map(function(a){ return a.name + (a.vendor?" ("+a.vendor+")":""); }).join("; ")];
+            return [o.cap?withL2(o.cap.l2Name):"", o.cap?o.cap.l2Id:"", o.apps.map(function(a){ return a.name + (a.vendor?" ("+a.vendor+")":""); }).join("; ")];
           }),
           styles:{fontSize:9}, headStyles:{fillColor:[154,107,12]}
         });
@@ -1151,7 +1188,7 @@
   function demandRecGroupCardHtml(g, tier){
     var cls = tier === "prioritize" ? "gap" : (tier === "deprioritize" ? "overlap" : "");
     var html = '<div class="rc-result-card ' + cls + '">';
-    html += '<div><span class="mono">'+esc(g.l2Id)+'</span> '+esc(g.cap?g.cap.l2Name:"")+'</div>';
+    html += '<div><span class="mono">'+esc(g.l2Id)+'</span> '+esc(g.cap?withL2(g.cap.l2Name):"")+'</div>';
     html += '<div class="rc-overlap-apps">'+esc(demandRecRationale(tier, g))+'</div>';
     html += '<div class="rc-overlap-apps">Demand(s): '+g.demands.map(function(d){ return esc(d.name); }).join("; ")+'</div>';
     html += '</div>';
@@ -1185,7 +1222,7 @@
         ? "Gap — no current app serves this capability."
         : g.apps.length + " current app" + (g.apps.length===1?"":"s") + " already serve" + (g.apps.length===1?"s":"") + " this capability.";
       html += '<div class="dm-cap-block">';
-      html += '<h3><span class="mono">'+esc(g.l2Id)+'</span> '+esc(g.cap?g.cap.l2Name:"")+'</h3>';
+      html += '<h3><span class="mono">'+esc(g.l2Id)+'</span> '+esc(g.cap?withL2(g.cap.l2Name):"")+'</h3>';
       html += '<div class="rc-verdict" style="margin-bottom:10px;">'+esc(verdict)+'</div>';
       if (g.apps.length){
         html += '<div class="rc-overlap-apps" style="margin-bottom:10px;">Existing: '+g.apps.map(function(a){ return esc(a.name) + (a.vendor?" ("+esc(a.vendor)+")":""); }).join("; ")+'</div>';
@@ -1201,7 +1238,7 @@
         if (d.rationale) html += '<div class="dm-demand-field"><b>Rationale:</b> '+esc(d.rationale)+'</div>';
         if (d.secondaryCapabilityId){
           var sc = state.capabilities.filter(function(c){ return c.l2Id === d.secondaryCapabilityId; })[0];
-          html += '<div class="dm-demand-field"><b>Also touches:</b> '+esc(d.secondaryCapabilityId)+(sc?(" — "+esc(sc.l2Name)):"")+'</div>';
+          html += '<div class="dm-demand-field"><b>Also touches:</b> '+esc(d.secondaryCapabilityId)+(sc?(" — "+esc(withL2(sc.l2Name))):"")+'</div>';
         }
         html += '</div>';
       });
@@ -1266,7 +1303,7 @@
       demandCharts.l1 = new Chart(l1Canvas.getContext("2d"), {
         type: "bar",
         data: {
-          labels: l1Data.map(function(x){ return x.l1Name; }),
+          labels: l1Data.map(function(x){ return withL1(x.l1Name); }),
           datasets: [
             { label: "Current apps", data: l1Data.map(function(x){ return x.appCount; }), backgroundColor: appsColor },
             { label: "Backlog demand", data: l1Data.map(function(x){ return x.demandCount; }), backgroundColor: demandColor }
@@ -1332,10 +1369,10 @@
     // Business Architecture layer: one sub-band per L0 domain, L1s as blocks
     html += '<div class="fw-layer"><div class="fw-layer-head"><span>Business Architecture</span><span class="cnt">'+totalL1+' L1 groups &middot; '+state.capabilities.length+' L2 capabilities</span></div><div class="fw-layer-body">';
     domains.forEach(function(d){
-      html += '<div class="fw-domain-sub"><div class="lbl">'+esc(d.domain)+'</div><div style="display:flex;flex-wrap:wrap;gap:7px;">';
+      html += '<div class="fw-domain-sub"><div class="lbl">'+esc(withL0(d.domain))+'</div><div style="display:flex;flex-wrap:wrap;gap:7px;">';
       l1Groups(d.domain).forEach(function(g){
         var bucket = TYPE_BUCKETS[l1DominantBucket(g.l1Id)];
-        html += '<div class="fw-block" data-l1name="'+esc(g.l1Name)+'" style="background:'+bucket.bg+'; color:'+bucket.fg+'; border-color:'+bucket.fg+'" title="'+esc(g.l1Id)+' &mdash; '+appsForL1(g.l1Id).length+' supporting app(s)">'+esc(g.l1Name)+'</div>';
+        html += '<div class="fw-block" data-l1name="'+esc(g.l1Name)+'" style="background:'+bucket.bg+'; color:'+bucket.fg+'; border-color:'+bucket.fg+'" title="'+esc(g.l1Id)+' &mdash; '+appsForL1(g.l1Id).length+' supporting app(s)">'+esc(withL1(g.l1Name))+'</div>';
       });
       html += '</div></div>';
     });
@@ -1464,7 +1501,7 @@
   function capOptions(selected){
     var opts = "";
     state.capabilities.forEach(function(c){
-      opts += '<option value="'+esc(c.l2Id)+'"'+(c.l2Id===selected?" selected":"")+'>'+esc(c.l2Id)+' &mdash; '+esc(c.l2Name)+'</option>';
+      opts += '<option value="'+esc(c.l2Id)+'"'+(c.l2Id===selected?" selected":"")+'>'+esc(c.l2Id)+' &mdash; '+esc(withL2(c.l2Name))+'</option>';
     });
     return opts;
   }
@@ -1479,21 +1516,18 @@
     var c = state.capabilities.filter(function(x){ return x.l2Id === l2Id; })[0];
     if (!c) return;
     var apps = appsForCapability(l2Id);
-    document.getElementById("drawerCrumb").textContent = c.l0Domain + " / " + c.l1Name;
-    document.getElementById("drawerTitle").textContent = c.l2Name;
+    document.getElementById("drawerCrumb").textContent = withL0(c.l0Domain) + " / " + withL1(c.l1Name);
+    document.getElementById("drawerTitle").textContent = withL2(c.l2Name);
     var html = "";
     html += '<div class="field-row"><label>Capability code</label><div class="value mono">'+esc(c.l2Id)+'</div></div>';
     html += '<div class="field-row"><label>Definition</label><div class="value">'+esc(c.l2Definition||"")+'</div></div>';
     html += '<div class="field-row"><label>Capability type</label><div class="value">'+esc(c.capabilityType||"")+'</div></div>';
-    html += '<div class="field-row"><label>Owner</label><input type="text" id="editOwner" value="'+esc(c.owner||"")+'"></div>';
-    html += '<div class="field-row"><label>Notes</label><textarea id="editNotes" placeholder="Add EA notes for this capability&hellip;">'+esc(c.notes||"")+'</textarea></div>';
-    html += '<div class="save-row"><button class="btn primary" id="saveBtn">Save changes</button></div><div class="save-msg" id="saveMsg"></div>';
     html += '<div class="divider"></div>';
     html += '<div class="field-row"><label>Supporting applications ('+apps.length+')</label></div>';
     if (apps.length){
       apps.sort(function(a,b){ return (a.name||"").localeCompare(b.name||""); }).forEach(function(a){
         html += '<div class="app-list-item" data-type="application" data-id="'+esc(a.apmNumber)+'"><div class="top"><span>'+esc(a.name)+'</span><span class="pill" style="background:var(--neutral-soft);color:var(--slate)">'+esc(a.installStatus||"")+'</span></div>'+
-          '<div class="sub">'+esc(a.vendor||"")+' &middot; confidence: '+esc(a.reviewerConfidence||"n/a")+'</div></div>';
+          '<div class="sub">'+esc(a.vendor||"")+' &middot; disposition: '+esc(a.disposition||"n/a")+'</div></div>';
       });
     } else {
       html += '<div class="empty-note">No applications mapped yet.</div>';
@@ -1501,16 +1535,6 @@
     document.getElementById("drawerBody").innerHTML = html;
     Array.prototype.forEach.call(document.querySelectorAll("#drawerBody .app-list-item"), function(el){
       el.addEventListener("click", function(){ openDetail("application", el.getAttribute("data-id")); });
-    });
-    document.getElementById("saveBtn").addEventListener("click", function(){
-      var patch = { owner: document.getElementById("editOwner").value, notes: document.getElementById("editNotes").value };
-      var msg = document.getElementById("saveMsg");
-      apiPatch("capabilities", c.l2Id, patch).then(function(){
-        Object.assign(c, patch); msg.className="save-msg ok"; msg.textContent="Saved."; renderStats();
-      }).catch(function(err){
-        msg.className="save-msg err";
-        msg.textContent = "Couldn’t save — please try again.";
-      });
     });
   }
 
@@ -1526,7 +1550,7 @@
     html += '<div class="field-row"><label>Business need</label><div class="value">'+esc(a.businessNeed||"&mdash;")+'</div></div>';
     html += '<div class="field-row"><label>Business owner</label><div class="value">'+esc(a.businessOwner||"&mdash;")+'</div></div>';
     html += '<div class="field-row"><label>DR tier</label><div class="value">'+esc(a.drTier||"&mdash;")+'</div></div>';
-    html += '<div class="field-row"><label>Mapping confidence</label><div class="value">'+esc(a.reviewerConfidence||"&mdash;")+' &mdash; '+esc(a.reviewerRationale||"")+'</div></div>';
+    html += '<div class="field-row"><label>Disposition</label><div class="value">'+esc(a.disposition||"&mdash;")+'</div></div>';
     html += '<div class="divider"></div>';
     html += '<div class="field-row"><label>Primary capability</label><select id="editCap">'+capOptions(a.primaryCapabilityId)+'</select></div>';
     html += '<div class="field-row"><label>Technology categories (TRM) <span class="hint-inline">&mdash; select all that apply</span></label>'+trmCheckboxes(a.trmCategories)+'</div>';
